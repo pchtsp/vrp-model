@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 def validate(model: Model) -> None:
-    """Check depots, pickup–delivery refs, travel edges, job groups, job types, vehicle groups."""
+    """Check depots, PD refs, travel edges and profiles, job groups, job types, vehicle groups."""
     n_nodes = len(model._nodes)
 
     for vi, v in enumerate(model._vehicles):
@@ -54,6 +54,16 @@ def validate(model: Model) -> None:
         if key in seen_pairs:
             raise ValidationError(f"duplicate pickup_delivery pair {pickup} -> {delivery}")
         seen_pairs.add(key)
+
+    n_profiles = len(model._travel_profiles)
+    for vi, v in enumerate(model._vehicles):
+        tp = v.travel_profile
+        if tp is not None and (tp < 0 or tp >= n_profiles):
+            raise ValidationError(
+                f"vehicle {vehicle_tag(model, vi)} references unknown travel profile {tp}",
+            )
+    for prof in model._travel_profiles:
+        validate_travel_edges(n_nodes, prof.edges)
 
     if model._travel_edges:
         validate_travel_edges(len(model._nodes), model._travel_edges)

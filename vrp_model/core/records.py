@@ -8,6 +8,7 @@ from typing import cast
 from vrp_model.core.errors import ValidationError
 from vrp_model.core.kinds import NodeKind
 from vrp_model.core.time_window_flex import TimeWindowFlex
+from vrp_model.core.travel_edges import TravelEdgesMap
 
 
 @dataclass(slots=True)
@@ -63,6 +64,7 @@ class VehicleRecord:
     max_route_overtime: int | None = None
     route_overtime_unit_cost: int = 0
     max_slack_time: int | None = None
+    travel_profile: int | None = None
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, VehicleRecord):
@@ -80,6 +82,7 @@ class VehicleRecord:
             and self.max_route_overtime == other.max_route_overtime
             and self.route_overtime_unit_cost == other.route_overtime_unit_cost
             and self.max_slack_time == other.max_slack_time
+            and self.travel_profile == other.travel_profile
         )
 
     def __ne__(self, other: object) -> bool:
@@ -111,6 +114,14 @@ class VehicleGroupRecord:
 
     member_vehicle_indices: tuple[int, ...]
     max_active: int = 1
+
+
+@dataclass(slots=True)
+class TravelProfileRecord:
+    """Per-vehicle travel overlay: edges that override the default travel map field by field."""
+
+    label: str | None
+    edges: TravelEdgesMap
 
 
 NodeRecord = DepotNodeRecord | JobNodeRecord

@@ -142,6 +142,51 @@ def build_heterogeneous_capacities() -> Model:
     return m
 
 
+def build_travel_profile_faster_vehicle() -> Model:
+    """Only the vehicle on the ``fast`` profile (half durations) meets the job's deadline.
+
+    The profile overrides durations only, so both vehicles share the default distances.
+    Times are whole minutes in seconds and there are no coordinates, as Nextroute requires.
+    """
+    m = Model()
+    d = m.add_depot()
+    job = m.add_job(1, label="urgent", time_window=(0, 360))
+    m.update_travel_edge(d, job, distance=600, duration=600)
+    m.update_travel_edge(job, d, distance=600, duration=600)
+    fast = m.add_travel_profile(label="fast")
+    m.update_travel_edge(d, job, duration=300, profile=fast)
+    m.update_travel_edge(job, d, duration=300, profile=fast)
+    m.add_vehicle([10], d, label="slow", time_window=(0, 3600))
+    m.add_vehicle([10], d, label="fast", time_window=(0, 3600), travel_profile=fast)
+    m.validate()
+    return m
+
+
+def build_travel_profile_shortcut() -> Model:
+    """The ``shortcut`` profile makes the job 1 unit away (distance and duration)."""
+    m = Model()
+    d = m.add_depot(location=(0.0, 0.0))
+    job = m.add_job(1, location=(10.0, 0.0), label="far")
+    shortcut = m.add_travel_profile(label="shortcut")
+    m.update_travel_edge(d, job, distance=1, duration=1, profile=shortcut)
+    m.update_travel_edge(job, d, distance=1, duration=1, profile=shortcut)
+    m.add_vehicle([10], d, label="regular")
+    m.add_vehicle([10], d, label="shortcut", travel_profile=shortcut)
+    m.validate()
+    return m
+
+
+def _structural_served_by(label: str) -> Callable[[Model, unittest.TestCase], None]:
+    def check(m: Model, tc: unittest.TestCase) -> None:
+        sol = m.solution
+        assert sol is not None
+        for r in sol.routes:
+            if r.jobs:
+                tc.assertEqual(r.vehicle.label, label)
+
+    return check
+
+
 def _structural_vehicle_fixed_cost(m: Model, tc: unittest.TestCase) -> None:
     sol = m.solution
     assert sol is not None
@@ -247,6 +292,27 @@ TOY_CASES: list[ToyCase] = [
         documented_optimal_objective=None,
         cost_assertion="none",
         structural_check=_structural_heterogeneous_fleet,
+    ),
+    ToyCase(
+        name="travel_profile_faster_vehicle",
+        required_features=frozenset({Feature.TRAVEL_PROFILES, Feature.TIME_WINDOWS}),
+        build=build_travel_profile_faster_vehicle,
+        documented_optimal_travel=1200,
+        documented_optimal_objective=1200.0,
+        cost_assertion="exact",
+        structural_check=_structural_served_by("fast"),
+    ),
+    ToyCase(
+        name="travel_profile_shortcut",
+        required_features=frozenset({Feature.TRAVEL_PROFILES}),
+        build=build_travel_profile_shortcut,
+        documented_optimal_travel=2,
+        documented_optimal_objective=2.0,
+        cost_assertion="exact",
+        # Nextroute takes a single distance matrix, so profiles that differ in distance
+        # are rejected (see tests/test_travel_profiles.py).
+        skip_for_solvers=frozenset({"nextroute"}),
+        structural_check=_structural_served_by("shortcut"),
     ),
 ]
 

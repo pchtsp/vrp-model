@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import vrplib
 
-from vrp_model.core.errors import SolutionUnavailableError
+from vrp_model.core.errors import SolutionUnavailableError, ValidationError
 from vrp_model.core.kinds import NodeKind
 from vrp_model.core.model import Model
 from vrp_model.core.solution import Solution
@@ -50,7 +50,12 @@ def model_to_vrplib_dict(model: Model) -> dict[str, str | int | float | np.ndarr
 
     Keys and value kinds match :class:`~vrp_model.io.vrplib_types.VRPLibWriteDict`; the return
     type is the concrete ``dict`` accepted by ``vrplib.write_instance``.
+
+    Raises :class:`ValidationError` when a vehicle uses a travel profile: VRPLIB holds a
+    single edge-weight matrix.
     """
+    if any(v.travel_profile is not None for v in model._vehicles):
+        raise ValidationError("VRPLIB cannot express per-vehicle travel profiles")
     n = len(model._nodes)
     if n == 0:
         return {

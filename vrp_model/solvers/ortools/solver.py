@@ -17,6 +17,7 @@ from vrp_model.solvers._helpers import (
     job_node_ids_ordered,
     max_capacity_dims,
     solver_travel_int,
+    used_travel_profiles,
 )
 from vrp_model.solvers.base import Solver
 from vrp_model.solvers.options import (
@@ -52,6 +53,7 @@ def _clamp_arc(value: int) -> int:
 
 def _build_distance_matrix(
     model: Model,
+    profile: int | None,
     *,
     missing_arc_distance: int | None,
 ) -> list[list[int]]:
@@ -61,7 +63,7 @@ def _build_distance_matrix(
         for j in range(n):
             if i == j:
                 continue
-            raw = model._directed_travel_distance(i, j)
+            raw = model._directed_travel_distance(i, j, profile)
             mapped = solver_travel_int(
                 raw,
                 override=missing_arc_distance,
@@ -73,6 +75,7 @@ def _build_distance_matrix(
 
 def _build_duration_leg_matrix(
     model: Model,
+    profile: int | None,
     *,
     missing_arc_duration: int | None,
 ) -> list[list[int]]:
@@ -82,7 +85,7 @@ def _build_duration_leg_matrix(
         for j in range(n):
             if i == j:
                 continue
-            raw = model._directed_travel_duration(i, j)
+            raw = model._directed_travel_duration(i, j, profile)
             mapped = solver_travel_int(
                 raw,
                 override=missing_arc_duration,
@@ -160,7 +163,7 @@ def _needs_distance_span_dimension(model: Model) -> bool:
     return any(v.max_route_distance is not None for v in model._vehicles)
 
 
-def _route_horizon(model: Model, dist: list[list[int]], time_m: list[list[int]]) -> int:
+def _route_horizon(model: Model, matrices: list[list[list[int]]]) -> int:
     h = 1
     for row in model._nodes:
         if row.kind == NodeKind.JOB:
@@ -170,12 +173,10 @@ def _route_horizon(model: Model, dist: list[list[int]], time_m: list[list[int]])
     for v in model._vehicles:
         if v.time_window is not None:
             h = max(h, int(v.time_window[1]))
-    for r in dist:
-        if r:
-            h = max(h, max(r))
-    for r in time_m:
-        if r:
-            h = max(h, max(r))
+    for mat in matrices:
+        for r in mat:
+            if r:
+                h = max(h, max(r))
     for row in model._nodes:
         if row.kind == NodeKind.JOB:
             h += int(row.as_job().service_time)
@@ -209,6 +210,7 @@ class ORToolsSolver(Solver):
             Feature.JOB_GROUPS,
             Feature.JOB_COMPATIBILITY,
             Feature.VEHICLE_GROUPS,
+            Feature.TRAVEL_PROFILES,
         },
     )
 
@@ -242,30 +244,43 @@ class ORToolsSolver(Solver):
         routing = pywrapcp.RoutingModel(manager)
 
         opts = self._options
-        dist_mat = _build_distance_matrix(
-            model,
-            missing_arc_distance=opts.get(MISSING_ARC_DISTANCE),
-        )
-        leg_dur = _build_duration_leg_matrix(
-            model,
-            missing_arc_duration=opts.get(MISSING_ARC_DURATION),
-        )
-        time_mat = _time_matrix_including_service(model, leg_dur)
+        # One distance / time matrix per travel profile in use; each vehicle gets the
+        # transit evaluators of its own profile.
+        profiles = used_travel_profiles(model)
+        dist_mats = [
+            _build_distance_matrix(model, p, missing_arc_distance=opts.get(MISSING_ARC_DISTANCE))
+            for p in profiles
+        ]
+        time_mats = [
+            _time_matrix_including_service(
+                model,
+                _build_duration_leg_matrix(
+                    model,
+                    p,
+                    missing_arc_duration=opts.get(MISSING_ARC_DURATION),
+                ),
+            )
+            for p in profiles
+        ]
+        profile_pos = {p: k for k, p in enumerate(profiles)}
+        profile_of_vehicle = [profile_pos[v.travel_profile] for v in model._vehicles]
 
-        dist_cb = int(routing.RegisterTransitMatrix(dist_mat))
-        routing.SetArcCostEvaluatorOfAllVehicles(dist_cb)
+        dist_cbs = [int(routing.RegisterTransitMatrix(m)) for m in dist_mats]
+        dist_cb_per_vehicle = [dist_cbs[k] for k in profile_of_vehicle]
+        for vi, cb in enumerate(dist_cb_per_vehicle):
+            routing.SetArcCostEvaluatorOfVehicle(cb, vi)
         _restrict_vehicles_by_skills(routing, manager, model)
 
         for v in range(nveh):
             routing.SetFixedCostOfVehicle(int(model._vehicles[v].fixed_use_cost), v)
 
-        horizon = _route_horizon(model, dist_mat, time_mat)
+        horizon = _route_horizon(model, dist_mats + time_mats)
         need_time = _needs_time_dimension(model)
         need_dist_span = _needs_distance_span_dimension(model)
 
         if need_dist_span:
-            routing.AddDimension(
-                dist_cb,
+            routing.AddDimensionWithVehicleTransits(
+                dist_cb_per_vehicle,
                 0,  # slack_max
                 horizon,  # capacity
                 True,  # fix_start_cumul_to_zero
@@ -278,12 +293,12 @@ class ORToolsSolver(Solver):
                     dist_dim.SetSpanUpperBoundForVehicle(int(cap_d), vi)
 
         if need_time:
-            time_cb = int(routing.RegisterTransitMatrix(time_mat))
+            time_cbs = [int(routing.RegisterTransitMatrix(m)) for m in time_mats]
             slack_max = _time_slack_max(model, horizon)
             # fix_start_cumul_to_zero must stay False: route start times are absolute
             # clock values, so a vehicle shift may legitimately begin after time 0.
-            routing.AddDimension(
-                time_cb,
+            routing.AddDimensionWithVehicleTransits(
+                [time_cbs[k] for k in profile_of_vehicle],
                 slack_max,
                 horizon,  # capacity
                 False,  # fix_start_cumul_to_zero

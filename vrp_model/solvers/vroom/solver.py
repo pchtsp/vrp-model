@@ -20,6 +20,7 @@ from vrp_model.solvers._helpers import (
     max_capacity_dims,
     pad_vec,
     solver_travel_int,
+    used_travel_profiles,
 )
 from vrp_model.solvers.base import Solver
 from vrp_model.solvers.options import MISSING_ARC_DISTANCE, MISSING_ARC_DURATION, TIME_LIMIT
@@ -50,8 +51,14 @@ def _uint32_matrix_for_pyvroom(mat: np.ndarray) -> np.ndarray:
     return np.require(a, dtype=np.uint32, requirements=["C"])
 
 
+def _vroom_profile_name(profile: int | None) -> str:
+    """VROOM routing profile name for a model travel profile (``None`` = default map)."""
+    return VROOM_PROFILE if profile is None else f"p{profile}"
+
+
 def _build_duration_matrix(
     model: Model,
+    profile: int | None,
     *,
     missing_arc_duration: int | None,
 ) -> np.ndarray:
@@ -61,7 +68,7 @@ def _build_duration_matrix(
         for j in range(n):
             if i == j:
                 continue
-            raw = model._directed_travel_duration(i, j)
+            raw = model._directed_travel_duration(i, j, profile)
             mapped = solver_travel_int(
                 raw,
                 override=missing_arc_duration,
@@ -73,6 +80,7 @@ def _build_duration_matrix(
 
 def _build_distance_matrix(
     model: Model,
+    profile: int | None,
     *,
     missing_arc_distance: int | None,
 ) -> np.ndarray:
@@ -82,7 +90,7 @@ def _build_distance_matrix(
         for j in range(n):
             if i == j:
                 continue
-            raw = model._directed_travel_distance(i, j)
+            raw = model._directed_travel_distance(i, j, profile)
             mapped = solver_travel_int(
                 raw,
                 override=missing_arc_distance,
@@ -131,6 +139,7 @@ class VroomSolver(Solver):
             Feature.VEHICLE_FIXED_COST,
             Feature.MAX_ROUTE_DISTANCE,
             Feature.MAX_ROUTE_TIME,
+            Feature.TRAVEL_PROFILES,
         },
     )
 
@@ -150,16 +159,20 @@ class VroomSolver(Solver):
         try:
             inp = VroomInput()
             opts = self._options
-            dur = _build_duration_matrix(
-                model,
-                missing_arc_duration=opts.get(MISSING_ARC_DURATION),
-            )
-            dist = _build_distance_matrix(
-                model,
-                missing_arc_distance=opts.get(MISSING_ARC_DISTANCE),
-            )
-            inp.set_durations_matrix(VROOM_PROFILE, dur)
-            inp.set_distances_matrix(VROOM_PROFILE, dist)
+            for profile in used_travel_profiles(model):
+                name = _vroom_profile_name(profile)
+                dur = _build_duration_matrix(
+                    model,
+                    profile,
+                    missing_arc_duration=opts.get(MISSING_ARC_DURATION),
+                )
+                dist = _build_distance_matrix(
+                    model,
+                    profile,
+                    missing_arc_distance=opts.get(MISSING_ARC_DISTANCE),
+                )
+                inp.set_durations_matrix(name, dur)
+                inp.set_distances_matrix(name, dist)
         except RuntimeError as exc:
             raise SolverNotInstalledError(
                 "pyvroom failed to load travel matrices "
@@ -239,6 +252,7 @@ class VroomSolver(Solver):
                 vroom.Vehicle(
                     id=vi,
                     start=sd,
+                    profile=_vroom_profile_name(veh.travel_profile),
                     end=ed,
                     capacity=vroom.Amount(cap),
                     skills=set(veh.skills),

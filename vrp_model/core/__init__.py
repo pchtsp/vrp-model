@@ -13,7 +13,7 @@ from vrp_model.core.model import Feature, Model, SolveStatus
 from vrp_model.core.solution import Route, Solution
 from vrp_model.core.time_window_flex import TimeWindowFlex
 from vrp_model.core.travel_edges import TRAVEL_COST_INF, TravelEdgeAttrs, TravelEdgesMap
-from vrp_model.core.views import Depot, Job, JobGroup, PickupDelivery, Vehicle
+from vrp_model.core.views import Depot, Job, JobGroup, PickupDelivery, TravelProfile, Vehicle
 
 __all__ = [
     "Depot",
@@ -30,6 +30,7 @@ __all__ = [
     "TRAVEL_COST_INF",
     "TravelEdgeAttrs",
     "TravelEdgesMap",
+    "TravelProfile",
     "TimeWindowFlex",
     "SolverCapabilityError",
     "SolverNotInstalledError",

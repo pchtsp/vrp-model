@@ -62,6 +62,19 @@ def should_add_explicit_edge(
     return not is_model_travel_inf(model._directed_travel_duration(u, v))
 
 
+def used_travel_profiles(model: Model) -> list[int | None]:
+    """Distinct travel profiles referenced by vehicles; ``None`` (default map) first.
+
+    Order is otherwise by first use, so adapters build one matrix pair per entry.
+    """
+    seen: dict[int | None, None] = {}
+    if any(v.travel_profile is None for v in model._vehicles):
+        seen[None] = None
+    for v in model._vehicles:
+        seen.setdefault(v.travel_profile, None)
+    return list(seen)
+
+
 def depot_node_ids_ordered(model: Model) -> list[int]:
     return [i for i, row in enumerate(model._nodes) if row.kind == NodeKind.DEPOT]
 

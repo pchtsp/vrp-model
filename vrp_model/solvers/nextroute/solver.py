@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any
 
-from vrp_model.core.errors import SolverNotInstalledError
+from vrp_model.core.errors import SolverCapabilityError, SolverNotInstalledError
 from vrp_model.core.kinds import NodeKind
 from vrp_model.core.model import Feature, Model, SolveStatus
 from vrp_model.core.solution import Route, Solution
@@ -17,6 +17,7 @@ from vrp_model.solvers._helpers import (
     max_capacity_dims,
     pad_vec,
     solver_travel_float,
+    used_travel_profiles,
 )
 from vrp_model.solvers.base import Solver
 from vrp_model.solvers.nextroute.bindings import (
@@ -72,12 +73,13 @@ def _leg_seconds(
     model: Model,
     u: int,
     v: int,
+    profile: int | None,
     *,
     missing_arc_duration: int | None,
 ) -> float:
     if u == v:
         return 0.0
-    raw = model._directed_travel_duration(u, v)
+    raw = model._directed_travel_duration(u, v, profile)
     return solver_travel_float(
         raw,
         override=missing_arc_duration,
@@ -89,12 +91,13 @@ def _leg_meters(
     model: Model,
     u: int,
     v: int,
+    profile: int | None,
     *,
     missing_arc_distance: int | None,
 ) -> float:
     if u == v:
         return 0.0
-    raw = model._directed_travel_distance(u, v)
+    raw = model._directed_travel_distance(u, v, profile)
     return solver_travel_float(
         raw,
         override=missing_arc_distance,
@@ -115,6 +118,7 @@ class NextrouteSolver(Solver):
             Feature.VEHICLE_FIXED_COST,
             Feature.MAX_ROUTE_DISTANCE,
             Feature.MAX_ROUTE_TIME,
+            Feature.TRAVEL_PROFILES,
         },
     )
 
@@ -149,26 +153,53 @@ class NextrouteSolver(Solver):
             end = model._vehicles[vi].end_depot_node_id
             return end if end is not None else model._vehicles[vi].start_depot_node_id
 
-        dur_mat: list[list[float]] = [[0.0] * dim_m for _ in range(dim_m)]
-        dist_mat: list[list[float]] = [[0.0] * dim_m for _ in range(dim_m)]
-        for i in range(dim_m):
-            for j in range(dim_m):
-                if i == j:
-                    continue
-                u = entity_node(i)
-                v = entity_node(j)
-                dur_mat[i][j] = _leg_seconds(
-                    model,
-                    u,
-                    v,
-                    missing_arc_duration=opts.get(MISSING_ARC_DURATION),
-                )
-                dist_mat[i][j] = _leg_meters(
-                    model,
-                    u,
-                    v,
-                    missing_arc_distance=opts.get(MISSING_ARC_DISTANCE),
-                )
+        def matrices(profile: int | None) -> tuple[list[list[float]], list[list[float]]]:
+            dur_m: list[list[float]] = [[0.0] * dim_m for _ in range(dim_m)]
+            dist_m: list[list[float]] = [[0.0] * dim_m for _ in range(dim_m)]
+            for i in range(dim_m):
+                for j in range(dim_m):
+                    if i == j:
+                        continue
+                    u = entity_node(i)
+                    v = entity_node(j)
+                    dur_m[i][j] = _leg_seconds(
+                        model,
+                        u,
+                        v,
+                        profile,
+                        missing_arc_duration=opts.get(MISSING_ARC_DURATION),
+                    )
+                    dist_m[i][j] = _leg_meters(
+                        model,
+                        u,
+                        v,
+                        profile,
+                        missing_arc_distance=opts.get(MISSING_ARC_DISTANCE),
+                    )
+            return dur_m, dist_m
+
+        # Nextroute takes one duration matrix per vehicle set but a single distance matrix,
+        # so travel profiles may only differ in duration.
+        profiles = used_travel_profiles(model)
+        per_profile = [matrices(p) for p in profiles]
+        dist_mat = per_profile[0][1]
+        if any(dist_m != dist_mat for _dur, dist_m in per_profile[1:]):
+            raise SolverCapabilityError(
+                "nextroute supports per-vehicle durations only; travel profiles differ in distance",
+            )
+        duration_payload: list[list[float]] | list[dict[str, Any]]
+        if len(profiles) == 1:
+            duration_payload = per_profile[0][0]
+        else:
+            duration_payload = [
+                {
+                    "vehicle_ids": [
+                        str(vi) for vi, veh in enumerate(model._vehicles) if veh.travel_profile == p
+                    ],
+                    "default_matrix": dur_m,
+                }
+                for p, (dur_m, _dist) in zip(profiles, per_profile, strict=True)
+            ]
 
         pd_pickups = {p.pickup_job_node_id for p in model._pickup_deliveries}
         precedes_map: dict[int, list[str]] = {}
@@ -241,7 +272,7 @@ class NextrouteSolver(Solver):
         inp_dict: dict[str, Any] = {
             "stops": stops_payload,
             "vehicles": vehicles_payload,
-            "duration_matrix": dur_mat,
+            "duration_matrix": duration_payload,
             "distance_matrix": dist_mat,
         }
 

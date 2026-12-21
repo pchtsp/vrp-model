@@ -105,6 +105,7 @@ Before solving, [`Solver.solve`](vrp_model/solvers/base.py) runs [`Model.validat
 | Maximum route distance per vehicle | `MAX_ROUTE_DISTANCE` | ✓ | ✓ | ✓ | ✓ |
 | Maximum route duration / shift length per vehicle | `MAX_ROUTE_TIME` | ✓ | ✓ | ✓ | ✓ |
 | Skills (jobs require a subset of vehicle skills) | `SKILLS` | ✓ | ✓ | ✓ | ✓ |
+| Travel profiles (per-vehicle distance / duration matrices) | `TRAVEL_PROFILES` | ✓ | ✓ | durations only¹ | ✓ |
 | Optional jobs / prize-collecting (mandatory vs skip penalty via `prize`) | `PRIZE_COLLECTING` | ✓ | ✓ | ✗ | ✗ |
 | Job groups (mutually exclusive job alternatives) | `JOB_GROUPS` | ✓ | ✓ | ✗ | ✗ |
 | Route overtime (extra duration allowed + unit penalty on overage) | `ROUTE_OVERTIME` | ✓ | ✓ | ✗ | ✗ |
@@ -112,6 +113,8 @@ Before solving, [`Solver.solve`](vrp_model/solvers/base.py) runs [`Model.validat
 | Vehicle groups (at most `max_active` vehicles of a group run a route) | `VEHICLE_GROUPS` | ✗ | ✓ | ✗ | ✗ |
 | Flexible time windows (linear soft penalties via `TimeWindowFlex`) | `FLEXIBLE_TIME_WINDOWS` | ✗ | ✓ | ✗ | ✗ |
 | Maximum wait / time slack at nodes (`max_slack_time` on vehicles) | `MAX_NODE_SLACK` | ✗ | ✓ | ✗ | ✗ |
+
+¹ Nextroute takes one duration matrix per vehicle set but a single distance matrix. It accepts travel profiles only when every profile in use yields the same distances, and otherwise raises `SolverCapabilityError` before solving.
 
 ### Objective function
 
@@ -147,6 +150,8 @@ Before solving, [`Solver.solve`](vrp_model/solvers/base.py) runs [`Model.validat
 - If **`travel_edges`** is **non-empty**, the model uses **matrix-only** semantics: any directed pair not present in the map has infinite distance and duration (no Euclidean fallback for missing arcs).
 
 Use **`set_travel_edges`**, **`update_travel_edge`**, and **`clear_travel_edges`** on the model; read the current map via **`model.travel_edges`** (a shallow snapshot). **`validate()`** checks node ids, forbids self-loops, and rejects negative costs. When **time windows** are active (`Feature.TIME_WINDOWS`), any stored edge with **`distance`** must also set **`duration`**. Pickup–delivery pairs are registered with **`add_pickup_delivery`** and read via **`model.pickup_deliveries`**.
+
+**Travel profiles (per-vehicle matrices):** `model.add_travel_profile(label=...)` returns a [`TravelProfile`](vrp_model/core/views.py), which you assign with `add_vehicle(..., travel_profile=profile)` (or `vehicle.travel_profile = profile`). Vehicles without a profile use the default map above. Fill a profile with the `profile=` argument of `update_travel_edge`, `set_travel_edges` and `clear_travel_edges`, and read it back with `profile.travel_edges`. A profile is an **overlay** on the default map, resolved per field. For a vehicle on the profile, an arc's distance (or duration) comes from the profile's edge when that edge sets the field. Otherwise it comes from the default map with the usual rules: the stored value, Euclidean when the default map is empty, or unreachable. So a profile that sets only `duration` keeps the default distances. To forbid an arc for one profile, store `TRAVEL_COST_INF`. `solution_cost`, `solution_travel_distance` and `is_solution_feasible` evaluate each route with its vehicle's profile. Any vehicle with a profile sets `Feature.TRAVEL_PROFILES`. VRPLIB export rejects models that use profiles.
 
 **PyVRP pickup–delivery:** Pairs registered with **`add_pickup_delivery`** map to PyVRP **shipments** (`add_shipment`), so PyVRP itself enforces precedence and same-vehicle service; the shipment carries the pickup job’s demand (falling back to the delivery job’s when the pickup demand is all zeros), and is skippable only when **both** jobs have a `prize`.
 

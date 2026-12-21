@@ -19,6 +19,7 @@ from vrp_model.core.records import (
     JobNodeRecord,
     NodeRecord,
     PickupDeliveryRecord,
+    TravelProfileRecord,
     VehicleGroupRecord,
     VehicleRecord,
 )
@@ -26,7 +27,15 @@ from vrp_model.core.solution import Route, Solution
 from vrp_model.core.storage import normalize_load, skills_to_frozen
 from vrp_model.core.time_window_flex import TimeWindowFlex
 from vrp_model.core.travel_edges import TRAVEL_COST_INF, TravelEdgeAttrs, TravelEdgesMap
-from vrp_model.core.views import Depot, Job, JobGroup, PickupDelivery, Vehicle, VehicleGroup
+from vrp_model.core.views import (
+    Depot,
+    Job,
+    JobGroup,
+    PickupDelivery,
+    TravelProfile,
+    Vehicle,
+    VehicleGroup,
+)
 from vrp_model.utils.distance import euclidean_int
 from vrp_model.validation import consistency, feasibility, structure
 
@@ -70,6 +79,7 @@ class Feature(Enum):
     JOB_GROUPS = auto()
     JOB_COMPATIBILITY = auto()
     VEHICLE_GROUPS = auto()
+    TRAVEL_PROFILES = auto()
 
 
 class Model:
@@ -84,6 +94,7 @@ class Model:
         "_vehicle_groups",
         "_solution",
         "_travel_edges",
+        "_travel_profiles",
     )
 
     def __init__(self) -> None:
@@ -95,6 +106,7 @@ class Model:
         self._vehicle_groups: list[VehicleGroupRecord] = []
         self._solution: Solution | None = None
         self._travel_edges: TravelEdgesMap = {}
+        self._travel_profiles: list[TravelProfileRecord] = []
 
     def _require_view_on_model(self, view: Depot | Job) -> None:
         if view._model is not self:
@@ -103,6 +115,14 @@ class Model:
     def _require_vehicle_on_model(self, view: Vehicle) -> None:
         if view._model is not self:
             raise ValidationError("vehicle view must belong to this model")
+
+    def _edges_for(self, profile: TravelProfile | None) -> TravelEdgesMap:
+        """Mutable edge map of ``profile``, or the default travel map when ``None``."""
+        if profile is None:
+            return self._travel_edges
+        if profile._model is not self:
+            raise ValidationError("travel profile must belong to this model")
+        return self._travel_profiles[profile.index].edges
 
     @property
     def depots(self) -> Iterator[Depot]:
@@ -126,15 +146,42 @@ class Model:
 
     @property
     def travel_edges(self) -> TravelEdgesMap:
-        """Snapshot of sparse travel overrides (shallow copy; does not mutate the model)."""
+        """Snapshot of the default sparse travel map (shallow copy; does not mutate the model)."""
         return dict(self._travel_edges)
 
-    def set_travel_edges(self, edges: TravelEdgesMap) -> None:
-        """Replace sparse travel overrides; values must be :class:`TravelEdgeAttrs` instances.
+    def add_travel_profile(self, *, label: str | None = None) -> TravelProfile:
+        """Register a per-vehicle travel overlay and return its view.
 
-        Full validation runs in :meth:`validate`.
+        Assign it with ``add_vehicle(..., travel_profile=...)`` and fill it with the
+        ``profile=`` argument of :meth:`update_travel_edge` / :meth:`set_travel_edges`. For a
+        vehicle on this profile, each arc field (distance, duration) comes from the profile's
+        edge when that edge sets it, and from the default travel map otherwise. Store
+        :data:`~vrp_model.core.travel_edges.TRAVEL_COST_INF` to forbid an arc for the profile.
         """
-        self._travel_edges = dict(edges)
+        self._travel_profiles.append(TravelProfileRecord(label=label, edges={}))
+        return TravelProfile(self, len(self._travel_profiles) - 1)
+
+    @property
+    def travel_profiles(self) -> Iterator[TravelProfile]:
+        """Yield travel profile views in registration order."""
+        for i in range(len(self._travel_profiles)):
+            yield TravelProfile(self, i)
+
+    def set_travel_edges(
+        self,
+        edges: TravelEdgesMap,
+        *,
+        profile: TravelProfile | None = None,
+    ) -> None:
+        """Replace the sparse travel map of ``profile`` (default map when ``None``).
+
+        Values must be :class:`TravelEdgeAttrs` instances. Full validation runs in
+        :meth:`validate`.
+        """
+        new_edges = dict(edges)
+        target = self._edges_for(profile)
+        target.clear()
+        target.update(new_edges)
 
     def update_travel_edge(
         self,
@@ -143,30 +190,31 @@ class Model:
         *,
         distance: int | None = None,
         duration: int | None = None,
+        profile: TravelProfile | None = None,
     ) -> None:
         """Merge travel costs for ``origin → destination`` (unified node ids).
 
-        Semantic checks run in :meth:`validate`.
+        Writes to ``profile``'s overlay when given, else to the default travel map. Semantic
+        checks run in :meth:`validate`.
         """
         self._require_view_on_model(origin)
         self._require_view_on_model(destination)
-        i = origin.node_id
-        j = destination.node_id
-        key = (i, j)
-        prev = self._travel_edges.get(key)
+        target = self._edges_for(profile)
+        key = (origin.node_id, destination.node_id)
+        prev = target.get(key)
         prev_d = prev.distance if prev is not None else None
         prev_t = prev.duration if prev is not None else None
         next_d = int(distance) if distance is not None else prev_d
         next_t = int(duration) if duration is not None else prev_t
-        self._travel_edges[key] = TravelEdgeAttrs(distance=next_d, duration=next_t)
+        target[key] = TravelEdgeAttrs(distance=next_d, duration=next_t)
 
-    def clear_travel_edges(self) -> None:
-        """Remove all sparse travel overrides.
+    def clear_travel_edges(self, *, profile: TravelProfile | None = None) -> None:
+        """Remove all sparse travel edges of ``profile`` (default map when ``None``).
 
-        After clearing, solvers use Euclidean legs only if ``validate()`` passes, which
-        requires every job to have a ``location`` when ``travel_edges`` is empty.
+        After clearing the default map, solvers use Euclidean legs only if ``validate()``
+        passes, which requires every job to have a ``location`` when ``travel_edges`` is empty.
         """
-        self._travel_edges = {}
+        self._edges_for(profile).clear()
 
     def add_depot(
         self,
@@ -198,12 +246,21 @@ class Model:
         max_route_overtime: int | None = None,
         route_overtime_unit_cost: int = 0,
         max_slack_time: int | None = None,
+        travel_profile: TravelProfile | None = None,
     ) -> Vehicle:
         """Append a vehicle referencing start (and optional end) depots by view.
 
         ``skills`` are non-negative integer skill ids; a job is served only if
         ``job.skills_required`` is a subset of the vehicle's skills.
+
+        ``travel_profile`` selects a per-vehicle travel overlay from
+        :meth:`add_travel_profile`; ``None`` uses the default travel map.
         """
+        profile_idx: int | None = None
+        if travel_profile is not None:
+            if travel_profile._model is not self:
+                raise ValidationError("travel profile must belong to this model")
+            profile_idx = travel_profile.index
         self._require_view_on_model(start_depot)
         sd = start_depot.node_id
         end_nid: int | None
@@ -226,6 +283,7 @@ class Model:
             max_route_overtime=max_route_overtime,
             route_overtime_unit_cost=int(route_overtime_unit_cost),
             max_slack_time=max_slack_time,
+            travel_profile=profile_idx,
         )
         self._vehicles.append(rec)
         return Vehicle(self, len(self._vehicles) - 1)
@@ -446,6 +504,9 @@ class Model:
 
         if self._vehicle_groups:
             features.add(Feature.VEHICLE_GROUPS)
+
+        if any(v.travel_profile is not None for v in self._vehicles):
+            features.add(Feature.TRAVEL_PROFILES)
 
         return frozenset(features)
 
@@ -741,11 +802,12 @@ class Model:
     def _solution_travel_distance_sum(self, sol: Solution) -> int:
         total = 0
         for route in sol.routes:
+            profile = self._vehicles[route.vehicle._idx].travel_profile
             seq = [route.start_depot.node_id]
             seq.extend(j.node_id for j in route.jobs)
             seq.append(route.end_depot.node_id)
             for k in range(len(seq) - 1):
-                d = self._directed_travel_distance(seq[k], seq[k + 1])
+                d = self._directed_travel_distance(seq[k], seq[k + 1], profile)
                 if d >= TRAVEL_COST_INF:
                     return TRAVEL_COST_INF
                 total += d
@@ -802,6 +864,7 @@ class Model:
         walk only). When True, ``ok`` is still hard-feasibility; soft_penalty accumulates.
         """
         vrec = self._vehicles[route.vehicle._idx]
+        profile = vrec.travel_profile
         t = 0
         if vrec.time_window is not None:
             twv = vrec.time_window
@@ -817,11 +880,11 @@ class Model:
         prev = route.start_depot.node_id
         for j in route.jobs:
             nid = j.node_id
-            du = self._directed_travel_distance(prev, nid)
+            du = self._directed_travel_distance(prev, nid, profile)
             if du >= TRAVEL_COST_INF:
                 return False, 0, 0, 0
             total_dist += du
-            dur = self._directed_travel_duration(prev, nid)
+            dur = self._directed_travel_duration(prev, nid, profile)
             if dur >= TRAVEL_COST_INF:
                 return False, 0, 0, 0
             t += dur
@@ -838,11 +901,11 @@ class Model:
             prev = nid
 
         end_id = route.end_depot.node_id
-        du = self._directed_travel_distance(prev, end_id)
+        du = self._directed_travel_distance(prev, end_id, profile)
         if du >= TRAVEL_COST_INF:
             return False, 0, 0, 0
         total_dist += du
-        dur = self._directed_travel_duration(prev, end_id)
+        dur = self._directed_travel_duration(prev, end_id, profile)
         if dur >= TRAVEL_COST_INF:
             return False, 0, 0, 0
         t += dur
@@ -922,9 +985,27 @@ class Model:
         msg = f"node_id {node_id} is not a depot or job"
         raise ValueError(msg)
 
-    def _directed_travel(self, u: int, v: int, attr: TravelAttr) -> int:
+    def _directed_travel(
+        self,
+        u: int,
+        v: int,
+        attr: TravelAttr,
+        profile: int | None = None,
+    ) -> int:
+        """Leg cost of ``u → v`` for vehicles on ``profile`` (``None`` = default map).
+
+        A profile edge field that is set wins; otherwise the default map decides: a stored
+        edge gives its field (``None`` → unreachable), an empty map gives Euclidean, and a
+        missing arc in a non-empty map is unreachable.
+        """
         if u == v:
             return 0
+        if profile is not None:
+            pe = self._travel_profiles[profile].edges.get((u, v))
+            if pe is not None:
+                pval = pe.distance if attr is TravelAttr.DISTANCE else pe.duration
+                if pval is not None:
+                    return int(pval)
         if self._travel_edges:
             e = self._travel_edges.get((u, v))
             if e is None:
@@ -938,8 +1019,8 @@ class Model:
             return int(val)
         return euclidean_int(self._planar_coord_for_node(u), self._planar_coord_for_node(v))
 
-    def _directed_travel_distance(self, u: int, v: int) -> int:
-        return self._directed_travel(u, v, TravelAttr.DISTANCE)
+    def _directed_travel_distance(self, u: int, v: int, profile: int | None = None) -> int:
+        return self._directed_travel(u, v, TravelAttr.DISTANCE, profile)
 
-    def _directed_travel_duration(self, u: int, v: int) -> int:
-        return self._directed_travel(u, v, TravelAttr.DURATION)
+    def _directed_travel_duration(self, u: int, v: int, profile: int | None = None) -> int:
+        return self._directed_travel(u, v, TravelAttr.DURATION, profile)

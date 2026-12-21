@@ -92,10 +92,11 @@ class TestMissingArcOptions(unittest.TestCase):
         opts: dict[str, Any] = dict(solver._options)
         mat = _build_distance_matrix(
             self.model,
+            None,
             missing_arc_distance=opts[MISSING_ARC_DISTANCE],
         )
         self.assertEqual(mat[_FORBIDDEN_FROM][_FORBIDDEN_TO], _CUSTOM_DISTANCE)
-        mat_default = _build_distance_matrix(self.model, missing_arc_distance=None)
+        mat_default = _build_distance_matrix(self.model, None, missing_arc_distance=None)
         self.assertEqual(mat_default[_FORBIDDEN_FROM][_FORBIDDEN_TO], ORTOOLS_TRANSIT_CAP)
 
     def test_ortools_duration_from_options_only(self) -> None:
@@ -103,10 +104,11 @@ class TestMissingArcOptions(unittest.TestCase):
         opts: dict[str, Any] = dict(solver._options)
         mat = _build_duration_leg_matrix(
             self.model,
+            None,
             missing_arc_duration=opts[MISSING_ARC_DURATION],
         )
         self.assertEqual(mat[_FORBIDDEN_FROM][_FORBIDDEN_TO], _CUSTOM_DURATION)
-        mat_default = _build_duration_leg_matrix(self.model, missing_arc_duration=None)
+        mat_default = _build_duration_leg_matrix(self.model, None, missing_arc_duration=None)
         self.assertEqual(mat_default[_FORBIDDEN_FROM][_FORBIDDEN_TO], ORTOOLS_TRANSIT_CAP)
 
     @unittest.skipUnless(_VROOM_AVAILABLE, "vroom extra not installed")
@@ -115,10 +117,11 @@ class TestMissingArcOptions(unittest.TestCase):
         opts: dict[str, Any] = dict(solver._options)
         mat = vroom_build_distance_matrix(
             self.model,
+            None,
             missing_arc_distance=opts[MISSING_ARC_DISTANCE],
         )
         self.assertEqual(int(mat[_FORBIDDEN_FROM, _FORBIDDEN_TO]), _CUSTOM_DISTANCE)
-        mat_default = vroom_build_distance_matrix(self.model, missing_arc_distance=None)
+        mat_default = vroom_build_distance_matrix(self.model, None, missing_arc_distance=None)
         self.assertEqual(int(mat_default[_FORBIDDEN_FROM, _FORBIDDEN_TO]), VROOM_UINT32_MAX)
 
     @unittest.skipUnless(_VROOM_AVAILABLE, "vroom extra not installed")
@@ -127,10 +130,11 @@ class TestMissingArcOptions(unittest.TestCase):
         opts: dict[str, Any] = dict(solver._options)
         mat = vroom_build_duration_matrix(
             self.model,
+            None,
             missing_arc_duration=opts[MISSING_ARC_DURATION],
         )
         self.assertEqual(int(mat[_FORBIDDEN_FROM, _FORBIDDEN_TO]), _CUSTOM_DURATION)
-        mat_default = vroom_build_duration_matrix(self.model, missing_arc_duration=None)
+        mat_default = vroom_build_duration_matrix(self.model, None, missing_arc_duration=None)
         self.assertEqual(int(mat_default[_FORBIDDEN_FROM, _FORBIDDEN_TO]), VROOM_UINT32_MAX)
 
     def test_nextroute_distance_from_options_only(self) -> None:
@@ -140,6 +144,7 @@ class TestMissingArcOptions(unittest.TestCase):
             self.model,
             _FORBIDDEN_FROM,
             _FORBIDDEN_TO,
+            None,
             missing_arc_distance=opts[MISSING_ARC_DISTANCE],
         )
         self.assertEqual(val, float(_CUSTOM_DISTANCE))
@@ -147,6 +152,7 @@ class TestMissingArcOptions(unittest.TestCase):
             self.model,
             _FORBIDDEN_FROM,
             _FORBIDDEN_TO,
+            None,
             missing_arc_distance=None,
         )
         self.assertEqual(default, _MATRIX_INF)
@@ -158,6 +164,7 @@ class TestMissingArcOptions(unittest.TestCase):
             self.model,
             _FORBIDDEN_FROM,
             _FORBIDDEN_TO,
+            None,
             missing_arc_duration=opts[MISSING_ARC_DURATION],
         )
         self.assertEqual(val, float(_CUSTOM_DURATION))
@@ -165,6 +172,7 @@ class TestMissingArcOptions(unittest.TestCase):
             self.model,
             _FORBIDDEN_FROM,
             _FORBIDDEN_TO,
+            None,
             missing_arc_duration=None,
         )
         self.assertEqual(default, _MATRIX_INF)

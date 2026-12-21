@@ -22,6 +22,7 @@ from vrp_model.solvers._helpers import (
     pad_vec,
     skill_violation_message,
     skill_violations,
+    used_travel_profiles,
 )
 from vrp_model.solvers.base import Solver
 from vrp_model.solvers.options import (
@@ -61,8 +62,11 @@ _PYVRP_PROGRESS_LOGGER = "pyvrp.ProgressPrinter"
 
 Coords = tuple[float, float]
 
-# A routing profile is identified by the job skill requirements its vehicles cannot meet.
-ProfileKey = frozenset[frozenset[int]]
+# The job skill requirements a routing profile's vehicles cannot meet.
+BlockedKey = frozenset[frozenset[int]]
+# A PyVRP routing profile: the model travel profile (``None`` = default map) plus the
+# skill requirements its vehicles cannot meet.
+ProfileKey = tuple[int | None, BlockedKey]
 
 
 def _pad_capacity(cap: list[int], dims: int) -> list[int]:
@@ -141,17 +145,19 @@ def _assign_profiles(
 ) -> tuple[list[ProfileKey], list[int]]:
     """Return the profile keys in matrix order, plus each vehicle's profile index.
 
-    A profile is keyed by what its vehicles *cannot* serve rather than by their skill set,
-    so vehicles whose skills differ only in ways no job asks about collapse onto one
-    profile, and every vehicle able to serve the whole instance lands on the unrestricted
-    profile -- which needs no blocked arcs and can share the base matrices outright. PyVRP
-    carries two full ``n x n`` int64 matrices per profile, so this keying matters.
+    A profile is keyed by the vehicle's model travel profile and by what its vehicles
+    *cannot* serve rather than by their skill set, so vehicles whose skills differ only in
+    ways no job asks about collapse onto one profile, and every vehicle able to serve the
+    whole instance lands on an unrestricted profile -- which needs no blocked arcs and can
+    share its travel profile's base matrices outright. PyVRP carries two full ``n x n``
+    int64 matrices per profile, so this keying matters.
     """
     order: list[ProfileKey] = []
     index: dict[ProfileKey, int] = {}
     per_vehicle: list[int] = []
     for veh in model._vehicles:
-        key: ProfileKey = frozenset(req for req in requirements if not req <= veh.skills)
+        blocked: BlockedKey = frozenset(req for req in requirements if not req <= veh.skills)
+        key: ProfileKey = (veh.travel_profile, blocked)
         pos = index.get(key)
         if pos is None:
             pos = len(order)
@@ -163,7 +169,7 @@ def _assign_profiles(
 
 def _blocked_location_indices(
     model: Model,
-    blocked: ProfileKey,
+    blocked: BlockedKey,
     loc_of: list[int],
 ) -> list[int]:
     """Location indices of the jobs a profile's vehicles may not serve."""
@@ -259,31 +265,63 @@ def _base_matrices(
     return dist, dur
 
 
+def _travel_profile_matrices(
+    model: Model,
+    profile: int,
+    default_dist: Any,
+    default_dur: Any,
+    loc_of: list[int],
+    fill: _ArcFill,
+    *,
+    omit_unreachable: bool,
+) -> tuple[Any, Any]:
+    """Base matrices of a model travel profile: the default pair with its overlay applied.
+
+    Only arcs the profile stores change; their components are resolved through the model's
+    overlay lookup, so a field the profile leaves unset keeps the default value.
+    """
+    dist = default_dist.copy()
+    dur = default_dur.copy()
+    for i, j in model._travel_profiles[profile].edges:
+        d = model._directed_travel_distance(i, j, profile)
+        t = model._directed_travel_duration(i, j, profile)
+        li = loc_of[i]
+        lj = loc_of[j]
+        if omit_unreachable and not _edge_is_reachable(d, t):
+            dist[li, lj] = fill.distance
+            dur[li, lj] = fill.duration
+            continue
+        dist[li, lj] = _edge_component(d, missing=fill.distance)
+        dur[li, lj] = _edge_component(t, missing=fill.duration)
+    return dist, dur
+
+
 def _profile_matrices(
     model: Model,
     profile_keys: list[ProfileKey],
     loc_of: list[int],
-    base_dist: Any,
-    base_dur: Any,
+    bases: dict[int | None, tuple[Any, Any]],
     blocked: _ArcFill,
 ) -> tuple[list[Any], list[Any]]:
     """One distance/duration matrix pair per profile, with incompatible jobs priced out.
 
     Blocking a whole column prohibits every arc *into* a job the profile's vehicles cannot
-    serve, which is enough to keep it out of their routes. The unrestricted profile reuses
-    the base matrices rather than copying them.
+    serve, which is enough to keep it out of their routes. Unrestricted profiles reuse their
+    travel profile's base matrices rather than copying them.
     """
     if not profile_keys:
+        base_dist, base_dur = bases[None]
         return [base_dist], [base_dur]
 
     distances: list[Any] = []
     durations: list[Any] = []
-    for key in profile_keys:
-        if not key:
+    for travel_profile, blocked_reqs in profile_keys:
+        base_dist, base_dur = bases[travel_profile]
+        if not blocked_reqs:
             distances.append(base_dist)
             durations.append(base_dur)
             continue
-        cols = _blocked_location_indices(model, key, loc_of)
+        cols = _blocked_location_indices(model, blocked_reqs, loc_of)
         prof_dist = base_dist.copy()
         prof_dur = base_dur.copy()
         prof_dist[:, cols] = blocked.distance
@@ -312,6 +350,7 @@ class PyVRPSolver(Solver):
             Feature.ROUTE_OVERTIME,
             Feature.JOB_GROUPS,
             Feature.SKILLS,
+            Feature.TRAVEL_PROFILES,
         },
     )
 
@@ -452,13 +491,26 @@ class PyVRPSolver(Solver):
         # fallback differs.
         missing = _arc_fill(opts, TRAVEL_COST_INF)
         blocked = _arc_fill(opts, int(opts[SKILL_INCOMPATIBLE_COST]))
-        base_dist, base_dur = _base_matrices(
+        omit_unreachable = bool(opts[OMIT_UNREACHABLE_ARCS])
+        default_dist, default_dur = _base_matrices(
             model,
             loc_of,
             coords_by_loc,
             missing,
-            omit_unreachable=bool(opts[OMIT_UNREACHABLE_ARCS]),
+            omit_unreachable=omit_unreachable,
         )
+        bases: dict[int | None, tuple[Any, Any]] = {None: (default_dist, default_dur)}
+        for tp in used_travel_profiles(model):
+            if tp is not None:
+                bases[tp] = _travel_profile_matrices(
+                    model,
+                    tp,
+                    default_dist,
+                    default_dur,
+                    loc_of,
+                    missing,
+                    omit_unreachable=omit_unreachable,
+                )
 
         requirements = _distinct_job_requirements(model)
         profile_keys, profile_of_vehicle = _assign_profiles(model, requirements)
@@ -466,8 +518,7 @@ class PyVRPSolver(Solver):
             model,
             profile_keys,
             loc_of,
-            base_dist,
-            base_dur,
+            bases,
             blocked,
         )
 

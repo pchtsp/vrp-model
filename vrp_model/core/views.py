@@ -9,6 +9,7 @@ from vrp_model.core.kinds import NodeKind
 from vrp_model.core.records import JobNodeRecord
 from vrp_model.core.storage import normalize_load, skills_to_frozen
 from vrp_model.core.time_window_flex import TimeWindowFlex
+from vrp_model.core.travel_edges import TravelEdgesMap
 
 if TYPE_CHECKING:
     from vrp_model.core.model import Model
@@ -273,6 +274,57 @@ class Vehicle:
     @max_slack_time.setter
     def max_slack_time(self, value: int | None) -> None:
         self._model._vehicles[self._idx].max_slack_time = value
+
+    @property
+    def travel_profile(self) -> TravelProfile | None:
+        """Travel profile this vehicle uses, or ``None`` for the default travel map."""
+        idx = self._model._vehicles[self._idx].travel_profile
+        if idx is None:
+            return None
+        return TravelProfile(self._model, idx)
+
+    @travel_profile.setter
+    def travel_profile(self, value: TravelProfile | None) -> None:
+        if value is None:
+            self._model._vehicles[self._idx].travel_profile = None
+            return
+        if value._model is not self._model:
+            raise ValidationError("travel profile must belong to this model")
+        self._model._vehicles[self._idx].travel_profile = value.index
+
+
+class TravelProfile:
+    """View of one per-vehicle travel overlay stored on :class:`~vrp_model.core.model.Model`.
+
+    Edges stored on a profile override the default travel map field by field; arcs and
+    fields the profile leaves unset fall back to the default map.
+    """
+
+    __slots__ = ("_model", "_index")
+
+    def __init__(self, model: Model, index: int) -> None:
+        if index < 0 or index >= len(model._travel_profiles):
+            raise ValidationError("travel profile index is out of range for this model")
+        self._model = model
+        self._index = index
+
+    @property
+    def index(self) -> int:
+        """Index of this profile in :attr:`~vrp_model.core.model.Model.travel_profiles` order."""
+        return self._index
+
+    @property
+    def label(self) -> str | None:
+        return self._model._travel_profiles[self._index].label
+
+    @label.setter
+    def label(self, value: str | None) -> None:
+        self._model._travel_profiles[self._index].label = value
+
+    @property
+    def travel_edges(self) -> TravelEdgesMap:
+        """Snapshot of this profile's overlay edges (shallow copy)."""
+        return dict(self._model._travel_profiles[self._index].edges)
 
 
 class Job:
